@@ -1,0 +1,19 @@
+{
+  "comment": "i2c target in x68000z2",
+  "config": {"address": "0x57", "autoinc": true, "big_endian": true, "default_value": 0, "nack_ro_write": true},
+  "registers": [
+    {"reg": "0x80", "value": "0xfff75fffbf1f", "size": 6, "access": "ro", "seq": ["0xfff75fffbf1f", "0xfff75fffbf1f"]},
+    {"reg": "0x82", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x83", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x84", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x90", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x91", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x92", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x93", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x94", "value": 0, "size": 2, "access": "rw"},
+    {"reg": "0x95", "value": 0, "size": 2, "access": "rw"}
+  ],
+  "commands": [
+    {"code": 254, "response": [1, 0]}
+  ]
+}

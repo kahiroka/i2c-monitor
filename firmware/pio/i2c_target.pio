@@ -1,0 +1,79 @@
+; I2C target (slave) bit engine, PIO1.
+;
+; Open-drain only: the pad output level is forced LOW by the firmware, so the
+; program can only pull a line low (pindir = output) or release it
+; (pindir = input).  SDA and SCL are never driven high.
+;
+; Pin mapping
+;   IN  base  = SDA (in pin 0), SCL = SDA + 1 (in pin 1)
+;   JMP pin   = SDA
+;   SET base  = SDA (1 pin), OUT base = SDA (1 pin)   -> pindirs
+;   side-set  = SCL pindir (optional): clock stretching.  When stretching is
+;               disabled the firmware forces SCL output-enable off, which
+;               makes every "side 1" a no-op.
+; Shift config: IN left, OUT left (MSB first), no autopush / autopull.
+; Clock: ~31.25 MHz (32 ns/cycle).  [7] delays give >= 256 ns data set-up
+; before SCL is released after a stretch.
+;
+; States entered by the CPU:
+;   idle  - bus is free (after STOP), or a read just ended with NACK: the
+;           program detects the next START / repeated START itself, so a
+;           busy CPU cannot make it miss the address.
+;   start - forced on a repeated START (or a START the program missed).
+;   dead  - parked: not addressed / NACKed; waits for the CPU.
+;
+; RX FIFO (to CPU) : every received byte (address byte or write data), bits[7:0].
+; TX FIFO (from CPU):
+;   decision word after each received byte:
+;     bit31 = 1 -> NACK and park
+;     bit30 = 1 -> after the ACK, switch to transmit (read transaction)
+;   transmit word: (~byte) << 24  (inverted: a 1 bit pulls SDA low)
+
+.program i2c_target
+.side_set 1 opt pindirs
+
+public dead:
+    jmp dead                    ; parked until the CPU moves us
+nack_done:
+    wait 0 pin 1                ; read ended with NACK: let the 9th clock finish
+public idle:
+    wait 1 pin 1                ; SCL high ...
+    wait 1 pin 0                ; ... SDA high (bus released, or STOP) ...
+    wait 0 pin 0                ; ... SDA falls while SCL is high: START / Sr
+public start:
+    wait 0 pin 1                ; SCL low after the (repeated) START
+rx_byte:
+    set pindirs, 0              ; release SDA (end of a previous ACK)
+    set x, 7
+rx_bit:
+    wait 1 pin 1
+    in pins, 1                  ; sample SDA while SCL is high
+    wait 0 pin 1
+    jmp x-- rx_bit
+public wait_push:
+    push block side 1           ; byte -> CPU, stretch if the RX FIFO is full
+public wait_dec:
+    pull block side 1           ; ACK/NACK decision, stretch while the CPU decides
+    out y, 1                    ; y = NACK flag
+    jmp !y do_ack
+    jmp dead side 0             ; NACK: SDA stays released, release SCL, park
+do_ack:
+    set pindirs, 1 [7]          ; pull SDA low = ACK, set-up time before SCL release
+    out y, 1 side 0             ; release SCL; y = "transmit next" flag
+    wait 1 pin 1                ; ACK clock
+    wait 0 pin 1
+    jmp !y rx_byte              ; write: next byte (rx_byte releases SDA)
+.wrap_target
+public wait_tx:
+    pull block side 1           ; next byte to send (stretch if not ready)
+    set x, 7
+tx_bit:
+    out pindirs, 1 [7]          ; present the bit while SCL is low
+    wait 1 pin 1 side 0         ; release SCL (if stretched), controller samples
+    wait 0 pin 1
+    jmp x-- tx_bit
+    set pindirs, 0              ; release SDA for the controller's ACK/NACK
+    wait 1 pin 1
+    jmp pin nack_done           ; NACK: read done; detect the following START/Sr ourselves
+    wait 0 pin 1                ; ACK: next byte (wraps to wait_tx)
+.wrap

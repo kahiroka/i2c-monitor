@@ -1,0 +1,75 @@
+; I2C bus monitor (passive sniffer), PIO0.
+;
+; Fully passive: the program never drives a pin (no OUT/SET/side-set to pins),
+; and the firmware additionally forces the pad output-enable LOW.
+;
+; Pin mapping
+;   IN  base  = SCL       (in pin 0)
+;   JMP pin   = SDA
+; Shift config: IN shifts left, no autopush.  OUT shifts right, no autopull.
+; Clock: ~62.5 MHz (16 ns/cycle).
+;
+; Words pushed to the RX FIFO (one per bus event):
+;   Byte  : bit31 = 0.  bits[8:1] = data byte (MSB first on the wire),
+;           bit0 = ACK bit as seen on SDA (0 = ACK, 1 = NACK).
+;           Bit 9 may contain a spurious 0 after START/STOP; mask with 0x1FF.
+;   Event : bit31 = 1.  word = (~X << 1) | kind, kind 0 = START, 1 = STOP.
+;           X = the bit counter at the moment of the event: 8 or 9 means the
+;           event happened on a byte boundary; anything else means a
+;           START/STOP inside a byte (bus error).
+;
+; START/STOP detection: an SDA edge while SCL is high is re-checked after a
+; short delay (glitch filter, about 64 ns).  If SCL has gone low by then, the
+; edge was ordinary data hold-time change (tHD;DAT may be 0), not START/STOP.
+
+.program i2c_monitor
+
+.wrap_target
+entry:
+    set x, 8                ; 9 bits per byte: 8 data + ACK
+bit_loop:
+    wait 1 pin 0            ; wait for SCL high
+    jmp pin hi1             ; SDA level at the rising edge selects the path
+hi0:                        ; SCL high, SDA low
+    jmp pin sda_rose [3]    ; SDA went high -> possible STOP (delay = glitch filter)
+    mov osr, pins
+    out y, 1                ; y = SCL
+    jmp y-- hi0             ; SCL still high: keep watching
+got0:
+    in null, 1              ; SCL fell: data bit 0
+xdec:
+    jmp x-- bit_loop
+    push noblock            ; 9 bits complete (overflow sets FDEBUG.RXSTALL)
+.wrap
+
+sda_rose:
+    mov osr, pins
+    out y, 1                ; y = SCL after the filter delay
+    jmp !y got0             ; SCL already low: it was a bit 0 with zero hold time
+    jmp pin event           ; SDA still high and SCL high: STOP (y = 1)
+    jmp hi0                 ; glitch on SDA, ignore
+
+hi1:                        ; SCL high, SDA high
+    jmp pin hi1_chk
+    jmp sda_fell [3]        ; SDA went low -> possible START
+hi1_chk:
+    mov osr, pins
+    out y, 1
+    jmp y-- hi1             ; SCL still high
+got1:                       ; SCL fell: data bit 1 (y == 0xFFFFFFFF here)
+    in y, 1
+    jmp xdec
+
+sda_fell:
+    mov osr, pins
+    out y, 1
+    jmp y-- sf_high         ; SCL still high (y becomes 0)
+    jmp got1                ; SCL low: bit 1 with zero hold time (y == 0xFFFFFFFF)
+sf_high:
+    jmp pin hi1             ; SDA back high: glitch
+event:                      ; y = 0 START, y = 1 STOP
+    mov isr, ~x
+    in y, 1
+    push noblock
+    set x, 9                ; one spurious bit is collected when SCL falls after START
+    jmp bit_loop
